@@ -75,21 +75,70 @@ TRT_SUPPORTED_OPS: dict[str, str] = {
 }
 
 
+# PyTorch → ONNX 算子名映射
+# _trace_operators 输出的 PyTorch 类名，在这张表里转成 ONNX 名再查 TRT 支持
+_PYTORCH_TO_ONNX_OP = {
+    # 卷积
+    'Conv2d': 'Conv', 'Conv1d': 'Conv', 'Conv3d': 'Conv',
+    'ConvTranspose2d': 'ConvTranspose',
+    # 归一化
+    'BatchNorm2d': 'BatchNormalization', 'BatchNorm1d': 'BatchNormalization',
+    'LayerNorm': 'LayerNormalization',
+    'InstanceNorm2d': 'InstanceNormalization',
+    # 激活
+    'ReLU': 'Relu', 'LeakyReLU': 'LeakyRelu',
+    'Sigmoid': 'Sigmoid', 'Tanh': 'Tanh',
+    'Softmax': 'Softmax', 'GELU': 'Gelu', 'SiLU': 'Silu',
+    'ELU': 'Elu', 'SELU': 'Selu', 'PReLU': 'PRelu',
+    # 池化
+    'MaxPool2d': 'MaxPool', 'AvgPool2d': 'AveragePool',
+    'AdaptiveAvgPool2d': 'GlobalAveragePool',
+    # 线性
+    'Linear': 'Gemm',
+    # 张量操作
+    'Flatten': 'Flatten', 'Reshape': 'Reshape',
+    'Transpose': 'Transpose', 'Permute': 'Transpose',
+    'Concat': 'Concat', 'Split': 'Split',
+    'Unsqueeze': 'Unsqueeze', 'Squeeze': 'Squeeze',
+    # 算术
+    'Add': 'Add', 'Mul': 'Mul', 'Sub': 'Sub', 'Div': 'Div',
+    'MatMul': 'MatMul',
+    # 缩减
+    'Mean': 'ReduceMean', 'Sum': 'ReduceSum',
+    'Max': 'ReduceMax', 'Min': 'ReduceMin',
+    # 其他
+    'Dropout': None,        # Dropout → 推理时不参与，忽略
+    'Identity': None,        # Identity → 无操作，忽略
+    'ReLU6': 'Relu',        # ReLU6 = Relu with max=6, 可作为 Relu 处理
+    'Hardtanh': 'Clip',
+    'Softplus': 'Softplus',
+    'LogSoftmax': None,      # 通常会被分解
+}
+
+
 def check_trt_support(operators: dict[str, int]) -> list[str]:
     """
     检查算子列表中哪些 TRT 不支持
 
     参数:
-        operators: {'Conv': 54, 'Relu': 49, 'DeformableConv': 2, ...}
+        operators: {'Conv2d': 54, 'ReLU': 49, 'DeformableConv': 2, ...}
+                   键名可以是 PyTorch 类名或 ONNX 算子名
 
     返回:
-        ['DeformableConv'] — 不被支持的算子名
+        不被支持的算子名（原始名称）
     """
     unsupported = []
     for op_name in operators:
-        if op_name not in TRT_SUPPORTED_OPS:
+        # 先尝试 PyTorch → ONNX 映射
+        onnx_name = _PYTORCH_TO_ONNX_OP.get(op_name, op_name)
+
+        if onnx_name is None:
+            # 被显式忽略的算子（如 Dropout / Identity）
+            continue
+
+        if onnx_name not in TRT_SUPPORTED_OPS:
             unsupported.append(op_name)
-        elif TRT_SUPPORTED_OPS[op_name] == 'unsupported':
+        elif TRT_SUPPORTED_OPS[onnx_name] == 'unsupported':
             unsupported.append(op_name)
 
     return unsupported

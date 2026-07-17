@@ -77,7 +77,15 @@ def build_trt_engine(
 
     # === 精度配置 ===
     config = builder.create_builder_config()
-    config.max_workspace_size = workspace_gb * (1024 ** 3)
+
+    # workspace 大小: TRT 8.x → config.max_workspace_size
+    #                 TRT 10+ → config.set_memory_pool_limit
+    workspace_bytes = workspace_gb * (1024 ** 3)
+    if hasattr(config, 'set_memory_pool_limit'):
+        config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, workspace_bytes)
+    elif hasattr(config, 'max_workspace_size'):
+        config.max_workspace_size = workspace_bytes
+    # else: 无法设置，跳过（TRT 某些版本自动管理）
 
     # === 精度设置 ===
     # TRT 8.x / 10.x: 有 BuilderFlag.FP16 和 BuilderFlag.INT8
