@@ -10,6 +10,7 @@ CLI 入口 — 使用 click 框架
 import click
 import sys
 import os
+from typing import Optional
 
 # 把 OpenPCDet 之类的依赖延迟导入，CLI 启动要快
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -54,9 +55,15 @@ def deploy(model, example_input, output, precision, batch_size, preset, workspac
     from deployx.utils.report import generate_report
     from deployx.utils.logger import setup_logger
     from deployx.utils.gpu_info import get_gpu_info
+    from deployx.presets import get_example_input
+    import torch
 
     logger = setup_logger(output)
     os.makedirs(output, exist_ok=True)
+
+    # 0. 预加载模型 + 样例输入（只加载一次，后续复用）
+    loaded_model = _load_model_from_file(model, preset)
+    loaded_input = _load_input_for_model(example_input, preset)
 
     # 1. GPU 信息
     gpu_info = get_gpu_info()
@@ -64,7 +71,11 @@ def deploy(model, example_input, output, precision, batch_size, preset, workspac
 
     # 2. 分析模型
     click.echo("\n📊 [1/6] 分析模型...")
-    model_info = analyze_model(model, example_input, preset)
+    model_info = analyze_model(
+        model, example_input, preset,
+        preloaded_model=loaded_model,
+        preloaded_input=loaded_input,
+    )
     logger.info(f"检测到 {len(model_info['operators'])} 种算子")
 
     # 检查 TRT 支持
@@ -78,7 +89,10 @@ def deploy(model, example_input, output, precision, batch_size, preset, workspac
     # 3. ONNX 导出
     click.echo("\n📦 [2/6] 导出 ONNX...")
     onnx_path = os.path.join(output, "model.onnx")
-    export_to_onnx(model, example_input, onnx_path, model_info)
+    export_to_onnx(
+        model, loaded_input, onnx_path, model_info,
+        preloaded_model=loaded_model,
+    )
     onnx_size = os.path.getsize(onnx_path) / (1024 * 1024)
     click.echo(f"   ✅ {onnx_path} ({onnx_size:.1f} MB)")
 
@@ -91,10 +105,18 @@ def deploy(model, example_input, output, precision, batch_size, preset, workspac
 
     # 5. 性能基准测试
     click.echo("\n⚡ [4/6] 性能基准测试...")
-    perf = benchmark_engine(engine_path, model_info, num_warmup=50, num_iter=1000)
-    click.echo(f"   PyTorch:  {perf['pytorch_latency_ms']:.2f} ms")
+    perf = benchmark_engine(
+        engine_path, model_info,
+        num_warmup=50, num_iter=1000,
+        torch_model=loaded_model,
+        example_input=loaded_input,
+    )
     click.echo(f"   TRT:      {perf['trt_latency_ms']:.2f} ms")
-    click.echo(f"   加速比:   {perf['speedup']:.1f}×")
+    if perf['pytorch_latency_ms'] is not None:
+        click.echo(f"   PyTorch:  {perf['pytorch_latency_ms']:.2f} ms")
+        click.echo(f"   加速比:   {perf['speedup']:.1f}×")
+    else:
+        click.echo(f"   PyTorch:  (未测量，需在有 GPU 环境运行)")
 
     # 6. 生成推理代码
     click.echo("\n📝 [5/6] 生成推理代码...")
@@ -156,6 +178,62 @@ def presets(list_presets):
         click.echo(f"  {'':20s}   输入: {info['input_shape']}")
         click.echo(f"  {'':20s}   参数量: {info['params']}")
         click.echo()
+
+
+# ---- 辅助函数 ----
+
+def _load_model_from_file(model_path: str, preset: Optional[str]):
+    """从文件加载模型，返回模型对象。加载失败返回 None。"""
+    import torch
+
+    # 尝试 TorchScript
+    try:
+        return torch.jit.load(model_path)
+    except Exception:
+        pass
+
+    # 尝试 state_dict + 预设
+    if preset:
+        from deployx.presets import AVAILABLE_PRESETS
+        if preset in AVAILABLE_PRESETS:
+            cfg = AVAILABLE_PRESETS[preset]
+            if preset.startswith('resnet'):
+                import torchvision
+                if preset == 'resnet18':
+                    model = torchvision.models.resnet18(pretrained=False)
+                elif preset == 'resnet50':
+                    model = torchvision.models.resnet50(pretrained=False)
+                else:
+                    return None
+                try:
+                    state = torch.load(model_path, map_location='cpu')
+                    model.load_state_dict(state)
+                    return model
+                except Exception:
+                    return None
+
+    # 无法加载
+    return None
+
+
+def _load_input_for_model(example_input_path, preset):
+    """加载样例输入。优先用文件，其次用预设生成。"""
+    import torch
+    from deployx.presets import get_example_input
+
+    if example_input_path:
+        try:
+            return torch.load(example_input_path, map_location='cpu')
+        except Exception:
+            pass
+
+    if preset:
+        try:
+            return get_example_input(preset)
+        except Exception:
+            pass
+
+    return None
 
 
 if __name__ == "__main__":

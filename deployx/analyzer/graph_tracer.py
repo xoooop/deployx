@@ -9,17 +9,25 @@
 """
 
 import torch
-import numpy as np
-from typing import Dict, List, Tuple, Optional
+from typing import Dict, List, Tuple, Optional, Any
 
 
 def analyze_model(
     model_path: str,
     example_input_path: Optional[str] = None,
-    preset: Optional[str] = None
+    preset: Optional[str] = None,
+    preloaded_model: Optional[torch.nn.Module] = None,
+    preloaded_input: Optional[Any] = None,
 ) -> Dict:
     """
     分析 PyTorch 模型
+
+    参数:
+        model_path:        模型文件路径（.pt 或 .pth）
+        example_input_path: 样例输入文件路径
+        preset:             模型预设名称
+        preloaded_model:    可选，已经加载好的模型（跳过文件加载）
+        preloaded_input:    可选，已经准备好的输入（跳过文件加载）
 
     返回:
         {
@@ -27,12 +35,20 @@ def analyze_model(
             'input_shape': tuple,
             'output_shape': tuple,
             'operators': {op_name: count},
-            'model_type': str,       # 'torchscript' or 'state_dict'
+            'model_type': str,
             'input_dtype': str,
         }
     """
-    model, model_type = _load_model(model_path)
-    example_input = _load_example_input(example_input_path, preset)
+    if preloaded_model is not None:
+        model = preloaded_model
+        model_type = 'preloaded'
+    else:
+        model, model_type = _load_model(model_path)
+
+    if preloaded_input is not None:
+        example_input = preloaded_input
+    else:
+        example_input = _load_example_input(example_input_path, preset)
 
     # 统计参数量
     param_count = sum(p.numel() for p in model.parameters())
@@ -56,17 +72,24 @@ def analyze_model(
 
 
 def _load_model(model_path: str) -> Tuple[torch.nn.Module, str]:
-    """加载模型（支持 torchscript 和 state_dict）"""
+    """加载模型（支持 torchscript 和 state_dict + 预设）"""
+    # 方式 1: TorchScript
     try:
-        # 尝试作为 torchscript 加载
         model = torch.jit.load(model_path)
         return model, 'torchscript'
     except Exception:
         pass
 
-    # 作为 state_dict 加载 — 需要用户提供模型类或预设
+    # 方式 2: state_dict — 需要用户在 CLI 指定 --preset
+    # 预设会被调用方通过 preloaded_model 传入，这里只保底
+    # 如果走不到 preset 路径，就是不知道怎么加载
     raise NotImplementedError(
-        "state_dict 格式需要指定 --preset 参数 (resnet / yolo / pointpillars)"
+        "无法自动加载模型。可能原因:\n"
+        "  1. 文件不是 TorchScript 格式\n"
+        "  2. 是 state_dict 但没有指定 --preset\n"
+        "\n"
+        "请指定 --preset (resnet18 / resnet50 / yolov8n / pointpillars)\n"
+        "或先用 torch.jit.trace() 将模型导出为 TorchScript 格式"
     )
 
 
@@ -161,7 +184,12 @@ def _infer_shapes(model, example_input) -> Tuple[tuple, tuple, str]:
             out = model(inp)
         elif isinstance(example_input, dict):
             inp = example_input
-            out = model(**inp)
+            # 尝试两种传参: model(**dict) 和 model(dict)
+            # PointPillars 等模型用 forward(self, batch_dict)
+            try:
+                out = model(**inp)
+            except TypeError:
+                out = model(inp)
         elif isinstance(example_input, (list, tuple)):
             inp = example_input
             out = model(*inp)

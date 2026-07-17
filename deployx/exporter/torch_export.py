@@ -11,6 +11,7 @@ ONNX 导出模块
 import torch
 import onnx
 import os
+from typing import Optional
 
 
 def export_to_onnx(
@@ -20,6 +21,7 @@ def export_to_onnx(
     model_info: dict,
     opset_version: int = 14,
     dynamic_batch: bool = False,
+    preloaded_model: Optional[torch.nn.Module] = None,
 ) -> str:
     """
     导出 PyTorch 模型到 ONNX
@@ -29,18 +31,24 @@ def export_to_onnx(
         example_input: 样例输入 (Tensor 或 tuple)
         output_path:   ONNX 保存路径
         model_info:    analyze_model 返回的模型信息
-        opset_version: ONNX opset 版本 (推荐 14, TRT 8.6+ 支持到 17)
+        opset_version: ONNX opset 版本
         dynamic_batch: 是否启用动态 batch
+        preloaded_model: 可选，已经加载好的模型
 
     返回:
         output_path
     """
-    # 加载模型
-    try:
-        model = torch.jit.load(model_path)
-        model_type = 'torchscript'
-    except Exception:
-        raise RuntimeError(f"无法加载模型: {model_path}。当前仅支持 torchscript 格式。")
+    if preloaded_model is not None:
+        model = preloaded_model
+    else:
+        # 加载模型（只支持 TorchScript）
+        try:
+            model = torch.jit.load(model_path)
+        except Exception:
+            raise RuntimeError(
+                f"无法加载模型: {model_path}\n"
+                "如果模型是 state_dict (.pth), 请用 --preset 指定模型类型"
+            )
 
     model.eval()
 

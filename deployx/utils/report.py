@@ -38,6 +38,9 @@ def generate_report(
 
     engine_size = os.path.getsize(engine_path) / (1024 * 1024)
 
+    pytorch_str = f"{perf['pytorch_latency_ms']} ms" if perf['pytorch_latency_ms'] is not None else "未测量"
+    speedup_str = f"**{perf['speedup']}×**" if perf['speedup'] is not None else "未测量"
+
     report += f"""
 ## 性能测试
 
@@ -45,9 +48,9 @@ def generate_report(
 |------|------|
 | 精度 | {precision.upper()} |
 | Engine 大小 | {engine_size:.1f} MB |
-| PyTorch 延迟 | {perf['pytorch_latency_ms']} ms |
+| PyTorch 延迟 | {pytorch_str} |
 | TRT 延迟 | {perf['trt_latency_ms']} ms |
-| **加速比** | **{perf['speedup']}×** |
+| 加速比 | {speedup_str} |
 | 吞吐量 | {perf['trt_throughput_fps']} FPS |
 
 ---

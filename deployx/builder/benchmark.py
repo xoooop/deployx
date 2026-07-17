@@ -6,9 +6,8 @@
 
 import torch
 import tensorrt as trt
-import numpy as np
 import time
-from typing import Dict
+from typing import Dict, Optional, Any
 
 
 def benchmark_engine(
@@ -16,36 +15,52 @@ def benchmark_engine(
     model_info: dict,
     num_warmup: int = 50,
     num_iter: int = 1000,
+    torch_model: Optional[Any] = None,
+    example_input: Optional[Any] = None,
 ) -> Dict:
     """
-    测量 TRT Engine 的推理延迟，并和 PyTorch 对比
+    测量 TRT Engine 的推理延迟，可选和 PyTorch 对比
+
+    参数:
+        engine_path:    TRT engine 路径
+        model_info:     模型信息字典
+        num_warmup:     预热次数
+        num_iter:       正式计时迭代次数
+        torch_model:    可选的 PyTorch 模型（用于对比）
+        example_input:  模型的样例输入
 
     返回:
         {
-            'pytorch_latency_ms': float,
+            'pytorch_latency_ms': float | None,   # None = 未测量
             'trt_latency_ms': float,
-            'speedup': float,
+            'speedup': float | None,               # None = 无法计算
             'trt_throughput_fps': float,
         }
     """
     # TRT 推理
     trt_latency = _benchmark_trt(engine_path, model_info, num_warmup, num_iter)
 
-    # PyTorch baseline (粗略估计)
-    # 如果用户没提供，就填 -1
-    pytorch_latency = model_info.get('pytorch_latency_ms', -1.0)
+    # PyTorch baseline — 只有在传了模型和输入时才测量
+    pytorch_latency = None
+    speedup = None
 
-    speedup = pytorch_latency / trt_latency if pytorch_latency > 0 else float('inf')
+    if torch_model is not None and example_input is not None:
+        pytorch_latency = _benchmark_torch(
+            torch_model, example_input, num_warmup, num_iter
+        )
+        speedup = pytorch_latency / trt_latency if pytorch_latency > 0 else None
 
     return {
-        'pytorch_latency_ms': round(pytorch_latency, 2),
+        'pytorch_latency_ms': round(pytorch_latency, 2) if pytorch_latency else None,
         'trt_latency_ms': round(trt_latency, 2),
-        'speedup': round(speedup, 1),
+        'speedup': round(speedup, 1) if speedup else None,
         'trt_throughput_fps': round(1000.0 / trt_latency, 1),
     }
 
 
-def _benchmark_trt(engine_path: str, model_info: dict, warmup: int, iterations: int) -> float:
+def _benchmark_trt(
+    engine_path: str, model_info: dict, warmup: int, iterations: int
+) -> float:
     """TRT engine 延迟测试"""
     logger = trt.Logger(trt.Logger.WARNING)
     runtime = trt.Runtime(logger)
@@ -56,21 +71,17 @@ def _benchmark_trt(engine_path: str, model_info: dict, warmup: int, iterations: 
     context = engine.create_execution_context()
 
     # 分配 IO buffer
-    buffers = {}
     for i in range(engine.num_io_tensors):
         name = engine.get_tensor_name(i)
         shape = engine.get_tensor_shape(name)
         dtype = engine.get_tensor_dtype(name)
-
         actual_shape = tuple(s if s != -1 else 1 for s in shape)
-
         dtype_map = {
             trt.DataType.FLOAT: torch.float32,
             trt.DataType.HALF: torch.float16,
             trt.DataType.INT32: torch.int32,
         }
         tensor = torch.zeros(actual_shape, dtype=dtype_map[dtype], device='cuda')
-        buffers[name] = tensor
         context.set_tensor_address(name, tensor.data_ptr())
 
     stream = torch.cuda.Stream()
@@ -89,5 +100,46 @@ def _benchmark_trt(engine_path: str, model_info: dict, warmup: int, iterations: 
 
     stream.synchronize()
     t1 = time.perf_counter()
+
+    return (t1 - t0) / iterations * 1000.0  # ms
+
+
+def _benchmark_torch(
+    model, example_input, warmup: int, iterations: int
+) -> float:
+    """PyTorch 模型延迟测试"""
+    model.eval()
+    model = model.cuda()
+
+    # 把输入搬到 GPU
+    if isinstance(example_input, torch.Tensor):
+        inp = example_input.cuda()
+        run = lambda: model(inp)
+    elif isinstance(example_input, dict):
+        inp = {k: v.cuda() for k, v in example_input.items()}
+        # 尝试两种传参
+        try:
+            model(**inp)
+            run = lambda: model(**inp)
+        except TypeError:
+            run = lambda: model(inp)
+    elif isinstance(example_input, (list, tuple)):
+        inp = [x.cuda() if isinstance(x, torch.Tensor) else x for x in example_input]
+        run = lambda: model(*inp)
+    else:
+        raise TypeError(f"不支持的输入类型: {type(example_input)}")
+
+    with torch.no_grad():
+        # Warmup
+        for _ in range(warmup):
+            run()
+        torch.cuda.synchronize()
+
+        # 正式计时
+        t0 = time.perf_counter()
+        for _ in range(iterations):
+            run()
+        torch.cuda.synchronize()
+        t1 = time.perf_counter()
 
     return (t1 - t0) / iterations * 1000.0  # ms

@@ -25,13 +25,30 @@ def generate_cpp_code(output_dir: str, model_info: dict, engine_path: str) -> st
     ctype_map = {'float32': 'float', 'float16': 'half', 'int32': 'int32_t', 'int64': 'int64_t'}
     ctype = ctype_map.get(input_dtype, 'float')
 
-    # 计算输入大小
+    # 计算输入/输出大小
     if isinstance(input_shape, tuple):
         input_size = 1
         for d in input_shape:
             input_size *= d
     else:
         input_size = 0
+
+    if isinstance(output_shape, tuple):
+        output_size = 1
+        for d in output_shape:
+            output_size *= d
+    elif isinstance(output_shape, dict):
+        # dict 输出（如检测头），取第一个 tensor 的大小
+        first_val = next(iter(output_shape.values()), (1,))
+        output_size = 1
+        for d in first_val:
+            output_size *= d
+    elif isinstance(output_shape, list) and len(output_shape) > 0:
+        output_size = 1
+        for d in output_shape[0]:
+            output_size *= d
+    else:
+        output_size = 0  # 无法推断，标记留空
 
     header_code = f'''/**
  * TensorRT 推理头文件 — 由 DeployX 自动生成
@@ -124,7 +141,7 @@ private:
     void allocate_buffers() {{
         // 输入 buffer
         input_size_ = {input_size};
-        output_size_ = 0;  // TODO: 从 engine 实际维度计算
+        output_size_ = {output_size};
 
         void* in_buf = nullptr;
         cudaMalloc(&in_buf, input_size_ * sizeof({ctype}));
@@ -177,7 +194,7 @@ int main(int argc, char* argv[]) {{
     fin.read(reinterpret_cast<char*>(input.data()), input.size() * sizeof({ctype}));
 
     // 分配输出
-    std::vector<{ctype}> output({input_size});
+    std::vector<{ctype}> output({output_size});
 
     // 推理
     auto t0 = std::chrono::high_resolution_clock::now();

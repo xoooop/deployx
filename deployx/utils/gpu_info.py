@@ -1,7 +1,7 @@
 """GPU 信息检测"""
 
 import subprocess
-import json
+import ctypes
 from typing import Dict
 
 
@@ -24,17 +24,19 @@ def get_gpu_info() -> Dict:
         if result.returncode == 0 and result.stdout.strip():
             parts = result.stdout.strip().split(', ')
             info['name'] = parts[0]
-            # 显存: 可能返回 "24576 MiB"
+            # 显存: 可能返回 "24576 MiB" 或 "24 GiB"
             mem_str = parts[1].replace(' MiB', '').replace(' GiB', '')
-            info['memory_gb'] = float(mem_str) / 1024.0
+            if 'GiB' in parts[1]:
+                info['memory_gb'] = float(mem_str)
+            else:
+                info['memory_gb'] = float(mem_str) / 1024.0
             info['compute_capability'] = parts[2] if len(parts) > 2 else 'Unknown'
     except Exception:
         pass
 
     # 方法 2: CUDA Runtime API
     try:
-        from ctypes import cdll
-        cuda = cdll.LoadLibrary('libcudart.so')
+        cuda = ctypes.cdll.LoadLibrary('libcudart.so')
         version = ctypes.c_int()
         cuda.cudaRuntimeGetVersion(ctypes.byref(version))
         major = version.value // 1000

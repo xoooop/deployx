@@ -79,20 +79,24 @@ def build_trt_engine(
     config = builder.create_builder_config()
     config.max_workspace_size = workspace_gb * (1024 ** 3)
 
-    if TRT_VERSION >= 10:
-        # TRT 10+: 通过 config.set_flag 不存在 FP16 flag
-        # 通过 builder_optimization_profile + 显式设置来启用 FP16
-        # 具体实现取决于子版本
-        pass
-    else:
-        # TRT 8.x: 传统方式
+    # === 精度设置 ===
+    # TRT 8.x / 10.x: 有 BuilderFlag.FP16 和 BuilderFlag.INT8
+    # TRT 11+:     BuilderFlag 被删除，改用 config.precision 或构建时网络已含 FP16 节点
+    if TRT_VERSION >= 11:
+        # TRT 11+: BuilderFlag 不存在，必须在 ONNX 导出时就插入 FP16 cast 节点，
+        # 或者依赖 builder 的自动精度选择。
+        # 当前做法: 如果能设置 flag 就设置，不能就跳过（用户需自行确保 ONNX 已含 FP16 路径）
         try:
-            if precision in ("fp16", "int8"):
-                config.set_flag(trt.BuilderFlag.FP16)
-            if precision == "int8":
-                config.set_flag(trt.BuilderFlag.INT8)
-        except AttributeError:
-            pass  # TRT 11 完全删除了 BuilderFlag
+            config.set_flag(trt.BuilderFlag.FP16)
+        except (AttributeError, TypeError):
+            # TRT 11 彻底没有这个枚举，留空——精度由 ONNX 图决定
+            pass
+    else:
+        # TRT 8.x / 10.x: 传统方式
+        if precision in ("fp16", "int8"):
+            config.set_flag(trt.BuilderFlag.FP16)
+        if precision == "int8":
+            config.set_flag(trt.BuilderFlag.INT8)
 
     # === 设置优化配置 (Optimization Profile) ===
     # 对于动态维度，需要告诉 TRT 输入的可能范围
