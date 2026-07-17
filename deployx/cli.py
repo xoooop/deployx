@@ -73,8 +73,8 @@ def deploy(model, example_input, output, precision, batch_size, preset, workspac
         )
         raise SystemExit(1)
 
-    logger = setup_logger(output)
     os.makedirs(output, exist_ok=True)
+    logger = setup_logger(output)
 
     # 0. 预加载模型 + 样例输入（只加载一次，后续复用）
     loaded_model = _load_model_from_file(model, preset)
