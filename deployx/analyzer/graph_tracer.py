@@ -154,7 +154,21 @@ def _trace_operators(model: torch.nn.Module, example_input) -> Dict[str, int]:
                     module = dict(traced.named_modules())[node.target]
                     op_name = type(module).__name__
                 elif node.op == 'call_function':
-                    op_name = str(node.target).split("'")[1] if "'" in str(node.target) else str(node.target)
+                    raw = str(node.target)
+                    # 处理 "<built-in function add>" → "add"
+                    #        "torch.flatten"         → "flatten"
+                    if 'built-in' in raw or 'method' in raw:
+                        # 从 "<built-in function XXX>" 或 "<built-in method XXX...>" 提取名字
+                        import re
+                        m = re.search(r"function\s+(\w+)", raw)
+                        if not m:
+                            m = re.search(r"method\s+(\w+)", raw)
+                        op_name = m.group(1) if m else raw
+                    elif "'" in raw:
+                        op_name = raw.split("'")[1]
+                    else:
+                        # "torch.flatten" → "flatten"
+                        op_name = raw.split('.')[-1] if '.' in raw else raw
                 else:
                     op_name = node.target
 

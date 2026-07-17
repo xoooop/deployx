@@ -12,6 +12,13 @@ def generate_report(
     precision: str,
 ) -> str:
     """生成 Markdown 性能报告"""
+    operators = model_info.get('operators', {})
+    op_count = len(operators)
+    param_count = model_info.get('param_count', 0)
+    input_shape = model_info.get('input_shape', 'N/A')
+    output_shape = model_info.get('output_shape', 'N/A')
+    model_type = model_info.get('model_type', 'N/A')
+
     report = f"""# DeployX 部署报告
 
 **生成时间**: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
@@ -22,18 +29,18 @@ def generate_report(
 
 | 项目 | 值 |
 |------|-----|
-| 参数量 | {model_info.get('param_count', 'N/A'):,} |
-| 输入 shape | {model_info.get('input_shape', 'N/A')} |
-| 输出 shape | {model_info.get('output_shape', 'N/A')} |
-| 算子种类 | {len(model_info.get('operators', {{}}))} |
-| 模型类型 | {model_info.get('model_type', 'N/A')} |
+| 参数量 | {param_count:,} |
+| 输入 shape | {input_shape} |
+| 输出 shape | {output_shape} |
+| 算子种类 | {op_count} |
+| 模型类型 | {model_type} |
 
 ## 算子统计
 
 | 算子 | 数量 |
 |------|------|
 """
-    for op, count in sorted(model_info.get('operators', {}).items(), key=lambda x: -x[1])[:20]:
+    for op, count in sorted(operators.items(), key=lambda x: -x[1])[:20]:
         report += f"| {op} | {count} |\n"
 
     engine_size = os.path.getsize(engine_path) / (1024 * 1024)

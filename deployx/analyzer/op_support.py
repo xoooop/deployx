@@ -76,7 +76,7 @@ TRT_SUPPORTED_OPS: dict[str, str] = {
 
 
 # PyTorch → ONNX 算子名映射
-# _trace_operators 输出的 PyTorch 类名，在这张表里转成 ONNX 名再查 TRT 支持
+# _trace_operators 输出 PyTorch 类名/函数名，在这张表里转成 ONNX 名再查 TRT 支持
 _PYTORCH_TO_ONNX_OP = {
     # 卷积
     'Conv2d': 'Conv', 'Conv1d': 'Conv', 'Conv3d': 'Conv',
@@ -100,8 +100,9 @@ _PYTORCH_TO_ONNX_OP = {
     'Transpose': 'Transpose', 'Permute': 'Transpose',
     'Concat': 'Concat', 'Split': 'Split',
     'Unsqueeze': 'Unsqueeze', 'Squeeze': 'Squeeze',
-    # 算术
-    'Add': 'Add', 'Mul': 'Mul', 'Sub': 'Sub', 'Div': 'Div',
+    # 算术 — 同时匹配 torch.add 和 'add'
+    'Add': 'Add', 'add': 'Add', 'Mul': 'Mul', 'mul': 'Mul',
+    'Sub': 'Sub', 'sub': 'Sub', 'Div': 'Div', 'div': 'Div',
     'MatMul': 'MatMul',
     # 缩减
     'Mean': 'ReduceMean', 'Sum': 'ReduceSum',
@@ -109,10 +110,12 @@ _PYTORCH_TO_ONNX_OP = {
     # 其他
     'Dropout': None,        # Dropout → 推理时不参与，忽略
     'Identity': None,        # Identity → 无操作，忽略
-    'ReLU6': 'Relu',        # ReLU6 = Relu with max=6, 可作为 Relu 处理
+    'ReLU6': 'Relu',
     'Hardtanh': 'Clip',
     'Softplus': 'Softplus',
-    'LogSoftmax': None,      # 通常会被分解
+    'LogSoftmax': None,
+    # flatten 的各种表示
+    'flatten': 'Flatten',
 }
 
 
