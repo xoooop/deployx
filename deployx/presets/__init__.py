@@ -28,11 +28,20 @@ AVAILABLE_PRESETS = {
         'task': 'classification',
     },
     'yolov8n': {
-        'description': 'YOLOv8 Nano — 2D 目标检测',
+        'description': 'YOLOv8 Nano — 2D 目标检测 (最快)',
         'input_shape': (1, 3, 640, 640),
         'params': '3.2M',
         'model_class': 'ultralytics.YOLO',
         'task': 'detection',
+        'model_name': 'yolov8n.pt',
+    },
+    'yolov8s': {
+        'description': 'YOLOv8 Small — 2D 目标检测 (平衡)',
+        'input_shape': (1, 3, 640, 640),
+        'params': '11.2M',
+        'model_class': 'ultralytics.YOLO',
+        'task': 'detection',
+        'model_name': 'yolov8s.pt',
     },
     'pointpillars': {
         'description': 'PointPillars — 3D 点云目标检测 (KITTI)',

@@ -215,10 +215,13 @@ def presets(list_presets):
 @click.option("--batch-size", type=int, default=1, help="Batch size")
 @click.option("--workspace", type=int, default=4,
               help="TRT workspace 大小 (GB)")
-def build(onnx_model, output, precision, batch_size, workspace):
+@click.option("--calib-scales", type=click.Path(exists=True), default=None,
+              help="INT8 校准 scale JSON 文件 (precision=int8 时使用)")
+def build(onnx_model, output, precision, batch_size, workspace, calib_scales):
     """从已有的 ONNX 模型直接构建 TRT Engine + 生成推理代码"""
-    import os
+    import os, json
     import onnx
+    import tempfile
     from deployx.builder.engine_builder import build_trt_engine, get_engine_info
     from deployx.builder.benchmark import benchmark_engine
     from deployx.generator.cpp_gen import generate_cpp_code
@@ -241,7 +244,8 @@ def build(onnx_model, output, precision, batch_size, workspace):
     click.echo(f"🖥️  {gpu_info['name']} ({gpu_info['memory_gb']:.1f} GB)")
 
     # 2. 读 ONNX 信息
-    click.echo("\n📦 [1/4] 读取 ONNX...")
+    n_steps = 5 if precision == "int8" else 4
+    click.echo(f"\n📦 [1/{n_steps}] 读取 ONNX...")
     onnx_model_obj = onnx.load(onnx_model)
     inputs = []
     for inp in onnx_model_obj.graph.input:
@@ -272,20 +276,45 @@ def build(onnx_model, output, precision, batch_size, workspace):
         'input_dtype': 'float32',
     }
 
+    # 2b. INT8: QDQ 插入
+    build_onnx_path = onnx_model
+    if precision == "int8":
+        if calib_scales is None:
+            click.echo(
+                "⚠️  INT8 精度需要校准数据。请提供 --calib-scales scales.json\n"
+                "   使用 deployx.builder.calibrator 先生成校准 scales。\n"
+                "   示例: EntropyCalibrator + 真实数据 → compute_scales() → 保存 JSON",
+                err=True,
+            )
+            raise SystemExit(1)
+
+        click.echo(f"\n🔬 [2/{n_steps}] INT8 QDQ 注入...")
+        with open(calib_scales) as f:
+            scales = json.load(f)
+        click.echo(f"   加载 {len(scales)} 个 scale")
+
+        from deployx.exporter.qdq_insert import insert_qdq
+        build_onnx_path = os.path.join(output, "model_qdq.onnx")
+        insert_qdq(onnx_model, build_onnx_path, scales)
+        click.echo(f"   ✅ QDQ ONNX: {os.path.getsize(build_onnx_path)/1024/1024:.1f} MB")
+
     # 3. TRT 构建
-    click.echo(f"\n🔧 [2/4] 构建 TensorRT Engine ({precision})...")
+    step_num = 3 if precision == "int8" else 2
+    click.echo(f"\n🔧 [{step_num}/{n_steps}] 构建 TensorRT Engine ({precision})...")
     engine_path = os.path.join(output, f"engine_{precision}.trt")
-    build_trt_engine(onnx_model, engine_path, precision, batch_size, workspace)
+    build_trt_engine(build_onnx_path, engine_path, precision, batch_size, workspace)
     engine_size = os.path.getsize(engine_path) / (1024 * 1024)
     click.echo(f"   ✅ {engine_path} ({engine_size:.1f} MB)")
 
     # 4. 性能测试
-    click.echo("\n⚡ [3/4] 性能基准测试...")
+    step_num = 4 if precision == "int8" else 3
+    click.echo(f"\n⚡ [{step_num}/{n_steps}] 性能基准测试...")
     perf = benchmark_engine(engine_path, model_info, num_warmup=50, num_iter=1000)
     click.echo(f"   TRT:      {perf['trt_latency_ms']:.2f} ms")
 
     # 5. 代码生成 + 报告
-    click.echo("\n📝 [4/4] 生成推理代码 & 报告...")
+    step_num = 5 if precision == "int8" else 4
+    click.echo(f"\n📝 [{step_num}/{n_steps}] 生成推理代码 & 报告...")
     click.echo(f"   ✅ {generate_cpp_code(output, model_info, engine_path)}")
     click.echo(f"   ✅ {generate_py_code(output, model_info, engine_path)}")
     click.echo(f"   ✅ {generate_cmake(output, model_info)}")
@@ -346,8 +375,23 @@ def _build_model_from_preset(preset: str):
         except ImportError:
             return None
     elif preset.startswith('yolo'):
-        # YOLO 需要 ultralytics，先留空
-        return None
+        # YOLO 模型：从 ultralytics 加载预训练权重
+        try:
+            from ultralytics import YOLO
+            model_name = AVAILABLE_PRESETS[preset].get('model_name', f'{preset}.pt')
+            yolo = YOLO(model_name)
+            return yolo.model.model  # 返回 PyTorch nn.Module（检测头之前的部分）
+        except ImportError:
+            click.echo("⚠️  YOLO 预设需要安装 ultralytics: pip install ultralytics", err=True)
+            return None
+        except Exception:
+            # 可能没有预训练权重，尝试建空模型
+            try:
+                from ultralytics import YOLO
+                yolo = YOLO(f'{preset}.pt')
+                return yolo.model.model
+            except Exception:
+                return None
     elif preset == 'pointpillars':
         # PointPillars 需要 OpenPCDet + 复杂配置，先留空
         return None
