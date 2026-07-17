@@ -20,9 +20,10 @@ import os
 
 
 # 需要插入 QDQ 的算子类型（可被 INT8 量化）
+# 先量化 Conv/Gemm/MatMul，逐元素操作（Add/Mul）暂缓
+# ——TRT 对这些 op 的 QDQ 解析有额外的 axis 约束
 QUANTIZABLE_OPS = {
-    'Conv', 'Gemm', 'MatMul', 'Add', 'Mul',
-    'AveragePool', 'GlobalAveragePool',
+    'Conv', 'Gemm', 'MatMul',
     'ConvTranspose',
 }
 
@@ -179,16 +180,16 @@ def _get_scale_tensor(
     graph,
     new_initializers: List,
 ) -> str:
-    """获取或创建 scale tensor"""
-    import onnx
+    """获取或创建 scale tensor（标量，per-tensor 量化）"""
     from onnx import numpy_helper
 
-    # 量化到 3 位小数避免创建太多重复 tensor
+    # 量化到 6 位小数避免创建太多重复 tensor
     key = round(scale_val, 6)
     if key in scale_tensors:
         return scale_tensors[key]
 
-    scale_arr = np.array([scale_val], dtype=np.float32)
+    # ⚠️ per-tensor 量化：scale 必须是 0D 标量，不是 1D array
+    scale_arr = np.array(scale_val, dtype=np.float32)  # scalar, not [val]
     scale_tensor = numpy_helper.from_array(scale_arr)
 
     tensor_name = f"scale_{len(scale_tensors)}"
@@ -200,8 +201,7 @@ def _get_scale_tensor(
 
 
 def _zero_point_tensor(graph, new_initializers: List, scale_val: float) -> str:
-    """创建 zero point tensor（对称量化 → ZP=0）"""
-    import onnx
+    """创建 zero point tensor（对称量化 → ZP=0，标量）"""
     from onnx import numpy_helper
 
     # 检查是否已经创建了 zp tensor
@@ -213,7 +213,8 @@ def _zero_point_tensor(graph, new_initializers: List, scale_val: float) -> str:
         if init.name == zp_name:
             return zp_name
 
-    zp_arr = np.array([0], dtype=np.int8)
+    # ⚠️ per-tensor 量化：zp 必须是 0D 标量（0 维，不是 [0]）
+    zp_arr = np.array(0, dtype=np.int8)   # scalar 0
     zp_tensor = numpy_helper.from_array(zp_arr)
     zp_tensor.name = zp_name
     new_initializers.append(zp_tensor)
