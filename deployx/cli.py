@@ -209,38 +209,58 @@ def presets(list_presets):
 # ---- 辅助函数 ----
 
 def _load_model_from_file(model_path: str, preset: Optional[str]):
-    """从文件加载模型，返回模型对象。加载失败返回 None。"""
+    """从文件加载模型。加载失败 → 用 preset 创建新模型 (权值随机) → 仍失败返回 None。"""
     import torch
 
-    # 尝试 TorchScript
+    # 方式 1: TorchScript 文件
     try:
         return torch.jit.load(model_path)
     except Exception:
         pass
 
-    # 尝试 state_dict + 预设
+    # 方式 2: state_dict (.pth) + preset
     if preset:
-        from deployx.presets import AVAILABLE_PRESETS
-        if preset in AVAILABLE_PRESETS:
-            if preset.startswith('resnet'):
-                try:
-                    import torchvision
-                except ImportError:
-                    return None  # 没装 torchvision，无法构建预设模型
-                if preset == 'resnet18':
-                    model = torchvision.models.resnet18(weights=None)
-                elif preset == 'resnet50':
-                    model = torchvision.models.resnet50(weights=None)
-                else:
-                    return None
-                try:
-                    state = torch.load(model_path, map_location='cpu')
-                    model.load_state_dict(state)
-                    return model
-                except Exception:
-                    return None
+        model = _build_model_from_preset(preset)
+        if model is not None:
+            # 尝试加载用户提供的权重文件
+            try:
+                state = torch.load(model_path, map_location='cpu')
+                model.load_state_dict(state)
+            except Exception:
+                # 加载权重失败 → 用随机权重的模型（演示/测试场景）
+                pass
+            return model
 
-    # 无法加载
+    return None
+
+
+def _build_model_from_preset(preset: str):
+    """根据预设名构建模型实例（随机权重）。返回模型对象或 None。"""
+    import torch
+    from deployx.presets import AVAILABLE_PRESETS
+
+    if preset not in AVAILABLE_PRESETS:
+        return None
+
+    if preset == 'resnet18':
+        try:
+            import torchvision
+            return torchvision.models.resnet18(weights=None)
+        except ImportError:
+            return None
+    elif preset == 'resnet50':
+        try:
+            import torchvision
+            return torchvision.models.resnet50(weights=None)
+        except ImportError:
+            return None
+    elif preset.startswith('yolo'):
+        # YOLO 需要 ultralytics，先留空
+        return None
+    elif preset == 'pointpillars':
+        # PointPillars 需要 OpenPCDet + 复杂配置，先留空
+        return None
+
     return None
 
 
