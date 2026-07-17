@@ -160,7 +160,7 @@ def _trace_operators(model: torch.nn.Module, example_input) -> Dict[str, int]:
 
                 ops[op_name] = ops.get(op_name, 0) + 1
 
-    except Exception as e:
+    except Exception:
         # 方式 2: 手动遍历 named_modules（fallback）
         ops = _fallback_op_count(model)
 

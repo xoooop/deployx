@@ -9,6 +9,9 @@ import tensorrt as trt
 import time
 from typing import Dict, Optional, Any
 
+# 检测 TRT 版本
+TRT_VERSION = int(trt.__version__.split('.')[0])
+
 
 def benchmark_engine(
     engine_path: str,
@@ -61,7 +64,7 @@ def benchmark_engine(
 def _benchmark_trt(
     engine_path: str, model_info: dict, warmup: int, iterations: int
 ) -> float:
-    """TRT engine 延迟测试"""
+    """TRT engine 延迟测试（兼容 TRT 8.x / 10+）"""
     logger = trt.Logger(trt.Logger.WARNING)
     runtime = trt.Runtime(logger)
 
@@ -70,25 +73,44 @@ def _benchmark_trt(
 
     context = engine.create_execution_context()
 
-    # 分配 IO buffer
-    for i in range(engine.num_io_tensors):
-        name = engine.get_tensor_name(i)
-        shape = engine.get_tensor_shape(name)
-        dtype = engine.get_tensor_dtype(name)
-        actual_shape = tuple(s if s != -1 else 1 for s in shape)
-        dtype_map = {
-            trt.DataType.FLOAT: torch.float32,
-            trt.DataType.HALF: torch.float16,
-            trt.DataType.INT32: torch.int32,
-        }
-        tensor = torch.zeros(actual_shape, dtype=dtype_map[dtype], device='cuda')
-        context.set_tensor_address(name, tensor.data_ptr())
+    # 分配 IO buffer — 适配 TRT 版本
+    if TRT_VERSION >= 10:
+        for i in range(engine.num_io_tensors):
+            name = engine.get_tensor_name(i)
+            shape = engine.get_tensor_shape(name)
+            dtype = engine.get_tensor_dtype(name)
+            actual_shape = tuple(s if s != -1 else 1 for s in shape)
+            dtype_map = {
+                trt.DataType.FLOAT: torch.float32,
+                trt.DataType.HALF: torch.float16,
+                trt.DataType.INT32: torch.int32,
+            }
+            tensor = torch.zeros(actual_shape, dtype=dtype_map[dtype], device='cuda')
+            context.set_tensor_address(name, tensor.data_ptr())
+    else:
+        # TRT 8.x: 旧 binding API
+        bindings = []
+        for i in range(engine.num_bindings):
+            shape = engine.get_binding_shape(i)
+            dtype = engine.get_binding_dtype(i)
+            actual_shape = tuple(s if s != -1 else 1 for s in shape)
+            dtype_map = {
+                trt.DataType.FLOAT: torch.float32,
+                trt.DataType.HALF: torch.float16,
+                trt.DataType.INT32: torch.int32,
+            }
+            tensor = torch.zeros(actual_shape, dtype=dtype_map[dtype], device='cuda')
+            bindings.append(tensor.data_ptr())
+        # TRT 8.x 用 execute_async_v2 + bindings
 
     stream = torch.cuda.Stream()
 
     # Warmup
     for _ in range(warmup):
-        context.execute_async_v3(stream.cuda_stream)
+        if TRT_VERSION >= 10:
+            context.execute_async_v3(stream.cuda_stream)
+        else:
+            context.execute_async_v2(bindings, stream.cuda_stream)
     stream.synchronize()
 
     # 正式计时
@@ -96,7 +118,10 @@ def _benchmark_trt(
     t0 = time.perf_counter()
 
     for _ in range(iterations):
-        context.execute_async_v3(stream.cuda_stream)
+        if TRT_VERSION >= 10:
+            context.execute_async_v3(stream.cuda_stream)
+        else:
+            context.execute_async_v2(bindings, stream.cuda_stream)
 
     stream.synchronize()
     t1 = time.perf_counter()

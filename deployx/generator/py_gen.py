@@ -38,11 +38,12 @@ TensorRT 推理脚本 — 由 DeployX 自动生成
 依赖: torch, tensorrt (不需要完整 PyTorch 训练环境)
 """
 
+from __future__ import annotations
+
 import numpy as np
 import os
 import sys
 import time
-import json
 
 
 class TrtInfer:

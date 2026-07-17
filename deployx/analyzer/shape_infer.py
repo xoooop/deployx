@@ -35,7 +35,7 @@
 
 import torch
 import torch.nn as nn
-from typing import Dict, List, Tuple, Optional, Any
+from typing import List, Tuple, Optional, Any
 from collections import OrderedDict
 
 

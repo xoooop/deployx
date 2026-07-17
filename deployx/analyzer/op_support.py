@@ -11,6 +11,8 @@ TensorRT 算子支持检查
     参考: https://github.com/onnx/onnx-tensorrt/blob/main/docs/operators.md
 """
 
+from __future__ import annotations
+
 # TensorRT 原生支持的 ONNX 算子（TRT 8.6+）
 # 格式: 'op_name': min_trt_version_supported
 TRT_SUPPORTED_OPS: dict[str, str] = {

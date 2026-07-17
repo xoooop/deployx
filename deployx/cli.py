@@ -58,6 +58,21 @@ def deploy(model, example_input, output, precision, batch_size, preset, workspac
     from deployx.presets import get_example_input
     import torch
 
+    # 参数检查 — 必须提供至少一种模型输入来源
+    if example_input is None and preset is None:
+        click.echo(
+            "❌ 需要 --example-input 或 --preset 来提供模型输入。\n"
+            "\n"
+            "  用法示例:\n"
+            "    deployx deploy model.pt --preset resnet18\n"
+            "    deployx deploy model.pt --example-input input.pt\n"
+            "    deployx deploy model.pt --preset pointpillars\n"
+            "\n"
+            "  可用预设: deployx presets --list",
+            err=True,
+        )
+        raise SystemExit(1)
+
     logger = setup_logger(output)
     os.makedirs(output, exist_ok=True)
 
@@ -77,6 +92,17 @@ def deploy(model, example_input, output, precision, batch_size, preset, workspac
         preloaded_input=loaded_input,
     )
     logger.info(f"检测到 {len(model_info['operators'])} 种算子")
+
+    # 2b. Shape 追踪 — 获取每层 tensor 的精确维度（传给 builder + report 用）
+    if loaded_model is not None and loaded_input is not None:
+        from deployx.analyzer.shape_infer import ShapeTracer, find_bottleneck_layers
+        tracer = ShapeTracer(loaded_model)
+        tracer.trace(loaded_input)
+        model_info['shape_table'] = tracer.get_shapes()
+        model_info['bottlenecks'] = find_bottleneck_layers(
+            tracer.get_shapes(), top_k=5
+        )
+        click.echo(f"   追踪到 {len(model_info['shape_table'])} 层中间 tensor")
 
     # 检查 TRT 支持
     unsupported = check_trt_support(model_info['operators'])
@@ -196,13 +222,15 @@ def _load_model_from_file(model_path: str, preset: Optional[str]):
     if preset:
         from deployx.presets import AVAILABLE_PRESETS
         if preset in AVAILABLE_PRESETS:
-            cfg = AVAILABLE_PRESETS[preset]
             if preset.startswith('resnet'):
-                import torchvision
+                try:
+                    import torchvision
+                except ImportError:
+                    return None  # 没装 torchvision，无法构建预设模型
                 if preset == 'resnet18':
-                    model = torchvision.models.resnet18(pretrained=False)
+                    model = torchvision.models.resnet18(weights=None)
                 elif preset == 'resnet50':
-                    model = torchvision.models.resnet50(pretrained=False)
+                    model = torchvision.models.resnet50(weights=None)
                 else:
                     return None
                 try:
