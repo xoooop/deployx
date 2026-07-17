@@ -1,0 +1,162 @@
+"""
+CLI 入口 — 使用 click 框架
+
+命令:
+    deployx deploy MODEL   一键部署
+    deployx analyze MODEL  分析模型（不部署）
+    deployx presets        列出支持的模型预设
+"""
+
+import click
+import sys
+import os
+
+# 把 OpenPCDet 之类的依赖延迟导入，CLI 启动要快
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+@click.group()
+@click.version_option(version="0.1.0", prog_name="deployx")
+def main():
+    """DeployX — PyTorch 模型一键部署到 TensorRT"""
+    pass
+
+
+@main.command()
+@click.argument("model", type=click.Path(exists=True))
+@click.option("--example-input", "-i", type=click.Path(exists=True),
+              help="样例输入 (.pt 文件)")
+@click.option("--output", "-o", default="./deployx_output",
+              help="输出目录 (默认 ./deployx_output)")
+@click.option("--precision", type=click.Choice(["fp32", "fp16", "int8"]),
+              default="fp16", help="推理精度")
+@click.option("--batch-size", type=int, default=1, help="Batch size")
+@click.option("--preset", default=None,
+              help="模型预设名称 (yolo, pointpillars, resnet)")
+@click.option("--workspace", type=int, default=4,
+              help="TRT workspace 大小 (GB)")
+def deploy(model, example_input, output, precision, batch_size, preset, workspace):
+    """一键部署 PyTorch 模型到 TensorRT"""
+    click.echo(f"\n🚀 DeployX v0.1.0")
+    click.echo(f"   模型: {model}")
+    click.echo(f"   精度: {precision}")
+    click.echo(f"   输出: {output}\n")
+
+    # ---- 延迟导入，保持 CLI 启动速度 ----
+    from deployx.analyzer.graph_tracer import analyze_model
+    from deployx.analyzer.op_support import check_trt_support
+    from deployx.exporter.torch_export import export_to_onnx
+    from deployx.builder.engine_builder import build_trt_engine
+    from deployx.builder.benchmark import benchmark_engine
+    from deployx.generator.cpp_gen import generate_cpp_code
+    from deployx.generator.py_gen import generate_py_code
+    from deployx.generator.cmake_gen import generate_cmake
+    from deployx.utils.report import generate_report
+    from deployx.utils.logger import setup_logger
+    from deployx.utils.gpu_info import get_gpu_info
+
+    logger = setup_logger(output)
+    os.makedirs(output, exist_ok=True)
+
+    # 1. GPU 信息
+    gpu_info = get_gpu_info()
+    click.echo(f"🖥️  {gpu_info['name']} ({gpu_info['memory_gb']:.1f} GB)")
+
+    # 2. 分析模型
+    click.echo("\n📊 [1/6] 分析模型...")
+    model_info = analyze_model(model, example_input, preset)
+    logger.info(f"检测到 {len(model_info['operators'])} 种算子")
+
+    # 检查 TRT 支持
+    unsupported = check_trt_support(model_info['operators'])
+    if unsupported:
+        click.echo(f"   ⚠️  {len(unsupported)} 个算子不被 TRT 原生支持:")
+        for op in unsupported:
+            click.echo(f"      - {op}")
+        click.echo("   💡 这些算子需要写 Custom Plugin（后续版本支持自动生成）")
+
+    # 3. ONNX 导出
+    click.echo("\n📦 [2/6] 导出 ONNX...")
+    onnx_path = os.path.join(output, "model.onnx")
+    export_to_onnx(model, example_input, onnx_path, model_info)
+    onnx_size = os.path.getsize(onnx_path) / (1024 * 1024)
+    click.echo(f"   ✅ {onnx_path} ({onnx_size:.1f} MB)")
+
+    # 4. TRT 构建
+    click.echo(f"\n🔧 [3/6] 构建 TensorRT Engine ({precision})...")
+    engine_path = os.path.join(output, f"engine_{precision}.trt")
+    build_trt_engine(onnx_path, engine_path, precision, batch_size, workspace)
+    engine_size = os.path.getsize(engine_path) / (1024 * 1024)
+    click.echo(f"   ✅ {engine_path} ({engine_size:.1f} MB)")
+
+    # 5. 性能基准测试
+    click.echo("\n⚡ [4/6] 性能基准测试...")
+    perf = benchmark_engine(engine_path, model_info, num_warmup=50, num_iter=1000)
+    click.echo(f"   PyTorch:  {perf['pytorch_latency_ms']:.2f} ms")
+    click.echo(f"   TRT:      {perf['trt_latency_ms']:.2f} ms")
+    click.echo(f"   加速比:   {perf['speedup']:.1f}×")
+
+    # 6. 生成推理代码
+    click.echo("\n📝 [5/6] 生成推理代码...")
+    click.echo(f"   ✅ {generate_cpp_code(output, model_info, engine_path)}")
+    click.echo(f"   ✅ {generate_py_code(output, model_info, engine_path)}")
+    click.echo(f"   ✅ {generate_cmake(output, model_info)}")
+
+    # 7. 性能报告
+    click.echo("\n📄 [6/6] 生成性能报告...")
+    report_path = generate_report(output, model_info, perf, engine_path, precision)
+    click.echo(f"   ✅ {report_path}")
+
+    click.echo(f"\n{'='*50}")
+    click.echo(f"✅ 部署完成！输出目录: {output}/")
+    click.echo(f"   engine:     {engine_path}")
+    click.echo(f"   推理代码:   {output}/infer.cpp  |  {output}/infer.py")
+    click.echo(f"   性能报告:   {report_path}")
+    click.echo(f"   CMake:      {output}/CMakeLists.txt")
+    click.echo(f"{'='*50}\n")
+
+
+@main.command()
+@click.argument("model", type=click.Path(exists=True))
+@click.option("--example-input", "-i", type=click.Path(exists=True),
+              help="样例输入 (.pt 文件)")
+def analyze(model, example_input):
+    """分析 PyTorch 模型结构，不部署"""
+    click.echo(f"\n🔍 分析模型: {model}\n")
+
+    from deployx.analyzer.graph_tracer import analyze_model
+    from deployx.analyzer.op_support import check_trt_support
+
+    info = analyze_model(model, example_input, preset=None)
+
+    click.echo(f"参数量:     {info['param_count']:,}")
+    click.echo(f"输入 shape: {info['input_shape']}")
+    click.echo(f"输出 shape: {info['output_shape']}")
+    click.echo(f"算子种类:   {len(info['operators'])}")
+    click.echo(f"\n算子列表:")
+    for op, count in sorted(info['operators'].items(), key=lambda x: -x[1]):
+        click.echo(f"  {op:30s} {count:4d}")
+
+    unsupported = check_trt_support(info['operators'])
+    if unsupported:
+        click.echo(f"\n⚠️  TRT 不支持的算子: {unsupported}")
+    else:
+        click.echo(f"\n✅ 所有算子 TRT 原生支持")
+
+
+@main.command()
+@click.option("--list", "list_presets", is_flag=True, help="列出所有预设")
+def presets(list_presets):
+    """查看可用的模型预设配置"""
+    from deployx.presets import AVAILABLE_PRESETS
+
+    click.echo("\n📋 可用模型预设:\n")
+    for name, info in AVAILABLE_PRESETS.items():
+        click.echo(f"  {name:20s} — {info['description']}")
+        click.echo(f"  {'':20s}   输入: {info['input_shape']}")
+        click.echo(f"  {'':20s}   参数量: {info['params']}")
+        click.echo()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,39 @@
+# Git 忽略规则
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# TensorRT 输出
+*.trt
+*.engine
+*.plan
+
+# ONNX 文件
+*.onnx
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# 部署输出
+deployx_output/
+
+# 系统
+.DS_Store
+Thumbs.db
+
+# Jupyter
+.ipynb_checkpoints/
+
+# PyTorch
+*.pth
+*.pt (可选)
