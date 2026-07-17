@@ -206,6 +206,97 @@ def presets(list_presets):
         click.echo()
 
 
+@main.command()
+@click.argument("onnx_model", type=click.Path(exists=True))
+@click.option("--output", "-o", default="./deployx_output",
+              help="输出目录 (默认 ./deployx_output)")
+@click.option("--precision", type=click.Choice(["fp32", "fp16", "int8"]),
+              default="fp16", help="推理精度")
+@click.option("--batch-size", type=int, default=1, help="Batch size")
+@click.option("--workspace", type=int, default=4,
+              help="TRT workspace 大小 (GB)")
+def build(onnx_model, output, precision, batch_size, workspace):
+    """从已有的 ONNX 模型直接构建 TRT Engine + 生成推理代码"""
+    import os
+    import onnx
+    from deployx.builder.engine_builder import build_trt_engine, get_engine_info
+    from deployx.builder.benchmark import benchmark_engine
+    from deployx.generator.cpp_gen import generate_cpp_code
+    from deployx.generator.py_gen import generate_py_code
+    from deployx.generator.cmake_gen import generate_cmake
+    from deployx.utils.report import generate_report
+    from deployx.utils.logger import setup_logger
+    from deployx.utils.gpu_info import get_gpu_info
+
+    os.makedirs(output, exist_ok=True)
+    logger = setup_logger(output)
+
+    click.echo(f"\n🔧 DeployX ONNX Build")
+    click.echo(f"   ONNX:  {onnx_model}")
+    click.echo(f"   精度:  {precision}")
+    click.echo(f"   输出:  {output}\n")
+
+    # 1. GPU
+    gpu_info = get_gpu_info()
+    click.echo(f"🖥️  {gpu_info['name']} ({gpu_info['memory_gb']:.1f} GB)")
+
+    # 2. 读 ONNX 信息
+    click.echo("\n📦 [1/4] 读取 ONNX...")
+    onnx_model_obj = onnx.load(onnx_model)
+    inputs = []
+    for inp in onnx_model_obj.graph.input:
+        shape = [d.dim_value for d in inp.type.tensor_type.shape.dim]
+        inputs.append({'name': inp.name, 'shape': shape})
+    outputs = []
+    for out in onnx_model_obj.graph.output:
+        shape = [d.dim_value for d in out.type.tensor_type.shape.dim]
+        outputs.append({'name': out.name, 'shape': shape})
+
+    for inp in inputs:
+        click.echo(f"   输入: {inp['name']} {inp['shape']}")
+    for out in outputs:
+        click.echo(f"   输出: {out['name']} {out['shape']}")
+
+    input_shape = inputs[0]['shape'] if len(inputs) == 1 else {
+        i['name']: tuple(i['shape']) for i in inputs
+    }
+    output_shape = outputs[0]['shape'] if len(outputs) == 1 else {
+        o['name']: tuple(o['shape']) for o in outputs
+    }
+    model_info = {
+        'input_shape': input_shape,
+        'output_shape': output_shape,
+        'operators': {},
+        'param_count': 0,
+        'model_type': 'onnx',
+        'input_dtype': 'float32',
+    }
+
+    # 3. TRT 构建
+    click.echo(f"\n🔧 [2/4] 构建 TensorRT Engine ({precision})...")
+    engine_path = os.path.join(output, f"engine_{precision}.trt")
+    build_trt_engine(onnx_model, engine_path, precision, batch_size, workspace)
+    engine_size = os.path.getsize(engine_path) / (1024 * 1024)
+    click.echo(f"   ✅ {engine_path} ({engine_size:.1f} MB)")
+
+    # 4. 性能测试
+    click.echo("\n⚡ [3/4] 性能基准测试...")
+    perf = benchmark_engine(engine_path, model_info, num_warmup=50, num_iter=1000)
+    click.echo(f"   TRT:      {perf['trt_latency_ms']:.2f} ms")
+
+    # 5. 代码生成 + 报告
+    click.echo("\n📝 [4/4] 生成推理代码 & 报告...")
+    click.echo(f"   ✅ {generate_cpp_code(output, model_info, engine_path)}")
+    click.echo(f"   ✅ {generate_py_code(output, model_info, engine_path)}")
+    click.echo(f"   ✅ {generate_cmake(output, model_info)}")
+    report_path = generate_report(output, model_info, perf, engine_path, precision)
+    click.echo(f"   ✅ {report_path}")
+
+    click.echo(f"\n{'='*50}")
+    click.echo(f"✅ 构建完成！输出目录: {output}/")
+    click.echo(f"{'='*50}\n")
+
+
 # ---- 辅助函数 ----
 
 def _load_model_from_file(model_path: str, preset: Optional[str]):

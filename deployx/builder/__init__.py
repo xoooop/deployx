@@ -1,3 +1,8 @@
 # Builder 子模块
-from .engine_builder import build_trt_engine, get_engine_info
-from .benchmark import benchmark_engine
+# engine_builder / benchmark 需要 tensorrt，延迟导入（由 CLI 负责）
+# calibrator 纯 Python，可以直接导入
+from .calibrator import (
+    MinMaxCalibrator,
+    EntropyCalibrator,
+    PercentileCalibrator,
+)
