@@ -36,7 +36,9 @@ def main():
               help="模型预设名称 (yolo, pointpillars, resnet)")
 @click.option("--workspace", type=int, default=4,
               help="TRT workspace 大小 (GB)")
-def deploy(model, example_input, output, precision, batch_size, preset, workspace):
+@click.option("--debug", is_flag=True, default=False,
+              help="保存中间结果到 debug/ 目录")
+def deploy(model, example_input, output, precision, batch_size, preset, workspace, debug):
     """一键部署 PyTorch 模型到 TensorRT"""
     click.echo(f"\n🚀 DeployX v0.1.0")
     click.echo(f"   模型: {model}")
@@ -55,8 +57,7 @@ def deploy(model, example_input, output, precision, batch_size, preset, workspac
     from deployx.utils.report import generate_report
     from deployx.utils.logger import setup_logger
     from deployx.utils.gpu_info import get_gpu_info
-    from deployx.presets import get_example_input
-    import torch
+    # (cleaned: unused get_example_input / torch removed)
 
     # 参数检查 — 必须提供至少一种模型输入来源
     if example_input is None and preset is None:
@@ -75,6 +76,8 @@ def deploy(model, example_input, output, precision, batch_size, preset, workspac
 
     os.makedirs(output, exist_ok=True)
     logger = setup_logger(output)
+    from deployx.utils.debug import DebugSession
+    dbg = DebugSession(output, enabled=debug)
 
     # 0. 预加载模型 + 样例输入（只加载一次，后续复用）
     loaded_model = _load_model_from_file(model, preset)
@@ -217,11 +220,12 @@ def presets(list_presets):
               help="TRT workspace 大小 (GB)")
 @click.option("--calib-scales", type=click.Path(exists=True), default=None,
               help="INT8 校准 scale JSON 文件 (precision=int8 时使用)")
-def build(onnx_model, output, precision, batch_size, workspace, calib_scales):
+@click.option("--debug", is_flag=True, default=False,
+              help="保存中间结果到 debug/ 目录")
+def build(onnx_model, output, precision, batch_size, workspace, calib_scales, debug):
     """从已有的 ONNX 模型直接构建 TRT Engine + 生成推理代码"""
     import os, json
     import onnx
-    import tempfile
     from deployx.builder.engine_builder import build_trt_engine, get_engine_info
     from deployx.builder.benchmark import benchmark_engine
     from deployx.generator.cpp_gen import generate_cpp_code
@@ -233,6 +237,8 @@ def build(onnx_model, output, precision, batch_size, workspace, calib_scales):
 
     os.makedirs(output, exist_ok=True)
     logger = setup_logger(output)
+    from deployx.utils.debug import DebugSession
+    dbg = DebugSession(output, enabled=debug)
 
     click.echo(f"\n🔧 DeployX ONNX Build")
     click.echo(f"   ONNX:  {onnx_model}")
