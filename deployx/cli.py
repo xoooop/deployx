@@ -332,6 +332,56 @@ def build(onnx_model, output, precision, batch_size, workspace, calib_scales, de
     click.echo(f"{'='*50}\n")
 
 
+@main.command()
+@click.argument("engine_path", type=click.Path(exists=True))
+@click.option("--output", "-o", default="./deployx_docker",
+              help="输出目录 (默认 ./deployx_docker)")
+@click.option("--cuda", default="11.8", help="CUDA 版本 (默认 11.8)")
+@click.option("--trt", default="8.6", help="TensorRT 版本 (默认 8.6)")
+@click.option("--port", type=int, default=8000, help="服务端口 (默认 8000)")
+def docker(engine_path, output, cuda, trt, port):
+    """为 TRT Engine 生成 Docker 部署文件"""
+    import os
+    from deployx.generator.docker_gen import DockerGenerator
+
+    # 读取 ONNX 信息构造 model_info
+    model_info = {
+        'input_shape': 'auto',
+        'output_shape': 'auto',
+        'operators': {},
+        'param_count': 0,
+        'model_type': 'trt_engine',
+        'input_dtype': 'float32',
+    }
+
+    click.echo(f"\n🐳 DeployX Docker Generator")
+    click.echo(f"   Engine: {engine_path}")
+    click.echo(f"   CUDA:   {cuda}")
+    click.echo(f"   TRT:    {trt}\n")
+
+    # 先确保有推理代码
+    from deployx.generator.py_gen import generate_py_code
+    py_path = generate_py_code(output, model_info, engine_path)
+
+    gen = DockerGenerator(
+        engine_path=engine_path,
+        model_info=model_info,
+        cuda_version=cuda,
+        trt_version=trt,
+        port=port,
+    )
+    files = gen.generate(output)
+
+    click.echo(f"   ✅ Dockerfile")
+    click.echo(f"   ✅ docker-compose.yml")
+    click.echo(f"   ✅ .dockerignore")
+    click.echo(f"   ✅ docker_build.sh")
+    click.echo(f"\n{'='*50}")
+    click.echo(f"✅ Docker 文件已生成: {output}/")
+    click.echo(f"   构建: cd {output} && bash docker_build.sh")
+    click.echo(f"{'='*50}\n")
+
+
 # ---- 辅助函数 ----
 
 def _load_model_from_file(model_path: str, preset: Optional[str]):
